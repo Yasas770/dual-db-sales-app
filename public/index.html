@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Dual-DB Sales Dictionary</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="top">
+    <div>
+      <h1>Sales Data Dictionary</h1>
+      <p class="sub">Stored across <b>SQLite</b> (SQL) and <b>MongoDB</b> (NoSQL), with replication between them</p>
+    </div>
+    <button id="btn-reset" class="ghost" title="Reload the CSV into both databases">Reset data from CSV</button>
+  </header>
+
+  <main>
+    <section class="cards" id="cards"></section>
+
+    <section class="panel replication">
+      <div class="panel-head">
+        <h2>Replication</h2>
+        <span id="repl-summary" class="muted"></span>
+      </div>
+      <div class="controls">
+        <div class="control">
+          <span class="label">Link between databases</span>
+          <div class="seg" id="link-seg">
+            <button data-link="true">Connected</button>
+            <button data-link="false">Partitioned</button>
+          </div>
+        </div>
+        <div class="control">
+          <span class="label">Mode</span>
+          <div class="seg" id="mode-seg">
+            <button data-mode="async">Asynchronous</button>
+            <button data-mode="sync">Synchronous</button>
+          </div>
+        </div>
+        <div class="control actions">
+          <button id="btn-run">Replicate now</button>
+          <button id="btn-check">Check consistency</button>
+          <button id="btn-repair">Repair</button>
+        </div>
+      </div>
+      <div id="check-result" class="check-result" hidden></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Search</h2>
+        <button id="btn-new" class="primary">+ New record</button>
+      </div>
+      <div class="search-row">
+        <div class="tabs" id="scope-tabs" role="tablist">
+          <button data-scope="all" role="tab">All databases</button>
+          <button data-scope="sql" role="tab">SQL only (SQLite)</button>
+          <button data-scope="nosql" role="tab">NoSQL only (MongoDB)</button>
+        </div>
+        <input id="q" type="search" placeholder="Search column name, description, example, meaning…" autocomplete="off" />
+        <select id="dataType">
+          <option value="">Any data type</option>
+          <option>Text</option><option>Integer</option><option>Decimal</option><option>Date</option><option>Time</option>
+        </select>
+      </div>
+      <p id="result-count" class="muted"></p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Column name</th><th>Description</th><th>Type</th><th>Example</th><th>Business meaning</th>
+              <th>Stored in</th><th>Version</th><th></th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Replication log</h2>
+        <div class="tabs small" id="log-tabs">
+          <button data-log="events">Activity</button>
+          <button data-log="sql">SQL outbox</button>
+          <button data-log="nosql">NoSQL outbox</button>
+        </div>
+      </div>
+      <div id="log"></div>
+    </section>
+  </main>
+
+  <dialog id="editor">
+    <form id="editor-form" method="dialog">
+      <h2 id="editor-title"></h2>
+      <div id="editor-copies"></div>
+      <label>Column name<input name="key" required /></label>
+      <label>Description<textarea name="description" rows="2" required></textarea></label>
+      <div class="two">
+        <label>Data type
+          <select name="dataType"><option>Text</option><option>Integer</option><option>Decimal</option><option>Date</option><option>Time</option></select>
+        </label>
+        <label>Example value<input name="exampleValue" /></label>
+      </div>
+      <label>Business meaning<input name="businessMeaning" /></label>
+      <fieldset id="placement-field">
+        <legend>Store in</legend>
+        <label class="inline"><input type="radio" name="placement" value="sql" /> SQL only</label>
+        <label class="inline"><input type="radio" name="placement" value="nosql" /> NoSQL only</label>
+        <label class="inline"><input type="radio" name="placement" value="both" checked /> Both (replicated)</label>
+      </fieldset>
+      <fieldset id="node-field">
+        <legend id="node-legend">Write to</legend>
+        <label class="inline"><input type="radio" name="node" value="sql" /> SQLite</label>
+        <label class="inline"><input type="radio" name="node" value="nosql" /> MongoDB</label>
+      </fieldset>
+      <p id="editor-error" class="error" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" id="btn-delete" class="danger">Delete</button>
+        <span class="spacer"></span>
+        <button type="button" id="btn-cancel" class="ghost">Cancel</button>
+        <button type="submit" class="primary" id="btn-save">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

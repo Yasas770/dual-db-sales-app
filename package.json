@@ -1,0 +1,19 @@
+{
+  "name": "dual-db-sales-app",
+  "version": "1.0.0",
+  "description": "Sales data dictionary stored across SQLite (SQL) and MongoDB (NoSQL) with search, editing and replication",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node --no-warnings=ExperimentalWarning src/server.js",
+    "reset": "node --no-warnings=ExperimentalWarning src/server.js --reset"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "mongodb": "^6.12.0",
+    "mongodb-memory-server": "^10.1.3"
+  }
+}
