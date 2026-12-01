@@ -3,6 +3,11 @@
 A small web app that stores the `sales_data_dictionary.csv` data across a **SQL** database (SQLite) and a
 **NoSQL** document database (MongoDB). You can search it, edit it, and replicate it between the two.
 
+**Demo recordings:** [search, edit and replication](docs/demo-1-search-edit-replication.gif) ·
+[create, replicate and delete](docs/demo-2-create-replicate-delete.gif) · **Handover guide:** [HANDOVER.md](HANDOVER.md)
+
+![Demo](docs/demo-1-search-edit-replication.gif)
+
 | Requirement | How it is met |
 |---|---|
 | SQL + NoSQL database | **SQLite** (relational table with typed columns and `CHECK` constraint) via Node's built-in `node:sqlite`, and **MongoDB** (document collection, replication metadata as a nested sub-document) |
