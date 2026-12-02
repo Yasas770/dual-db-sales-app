@@ -4,6 +4,9 @@ This guide hands the project over. It covers what was built, where everything is
 left to do before submitting.
 
 - **Repository:** https://github.com/Yasas770/dual-db-sales-app
+- **Screen recording (video):** [docs/demo-full-walkthrough.mp4](docs/demo-full-walkthrough.mp4), 1 min 41 s, both
+  parts below in one file
+- **Setup:** the [setup and configuration guide](README.md#setup-and-configuration-guide) in the README
 - **Technical detail:** [README.md](README.md) explains the architecture, data model, replication protocol and API.
 
 ---
@@ -18,7 +21,7 @@ left to do before submitting.
 | User can modify the data | ✅ Create, edit and delete | **Edit** and **+ New record** buttons |
 | Replication protocol | ✅ Outbox log shipping, last-writer-wins conflicts, sync/async modes, partition simulation, consistency check and repair | Replication panel and replication log; `src/replicator.js` |
 | Source code shared online | ✅ Public GitHub repo | Link above |
-| Short video of everything working | ⚠️ Silent screen recordings are in the repo as GIFs (below). A narrated video still needs recording if one is required. | `docs/` |
+| Short video of everything working | ✅ Silent screen recording as an MP4 video, plus the same as GIFs (below). Record a narrated one if the course requires sound. | `docs/demo-full-walkthrough.mp4` |
 
 ## 2. Demo recordings
 

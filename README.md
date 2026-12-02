@@ -3,8 +3,10 @@
 A small web app that stores the `sales_data_dictionary.csv` data across a **SQL** database (SQLite) and a
 **NoSQL** document database (MongoDB). You can search it, edit it, and replicate it between the two.
 
-**Demo recordings:** [search, edit and replication](docs/demo-1-search-edit-replication.gif) ·
-[create, replicate and delete](docs/demo-2-create-replicate-delete.gif) · **Handover guide:** [HANDOVER.md](HANDOVER.md)
+**Screen recording (video, 1 min 41 s):** [docs/demo-full-walkthrough.mp4](docs/demo-full-walkthrough.mp4) ·
+**GIFs:** [search, edit and replication](docs/demo-1-search-edit-replication.gif) ·
+[create, replicate and delete](docs/demo-2-create-replicate-delete.gif) · **Handover guide:** [HANDOVER.md](HANDOVER.md) ·
+**Setup:** [Setup and configuration guide](#setup-and-configuration-guide)
 
 ![Demo](docs/demo-1-search-edit-replication.gif)
 
@@ -16,21 +18,80 @@ A small web app that stores the `sales_data_dictionary.csv` data across a **SQL*
 | Modify data | Create, edit and delete records in either database from the UI |
 | Replication | Multi-master log-shipping with last-writer-wins conflict resolution, sync/async modes, partition simulation, and anti-entropy check/repair |
 
-## Run it
+## Setup and configuration guide
 
-Requires **Node.js 22.13 or newer**. Nothing else needs to be installed.
+### 1. Prerequisites
+
+| Tool | Version | Check | Install |
+|---|---|---|---|
+| Node.js | **22.13 or newer** (uses the built-in `node:sqlite`) | `node -v` | https://nodejs.org (LTS installer), or `brew install node` on macOS, or `nvm install 22` |
+| Git | any | `git --version` | https://git-scm.com |
+| Internet | first run only | | `npm install` downloads the packages and a MongoDB server binary (about 100 MB) |
+
+No database server has to be installed. SQLite is built into Node, and MongoDB is downloaded and started by the app.
+
+### 2. Get the code and install
 
 ```bash
+git clone https://github.com/Yasas770/dual-db-sales-app.git
+cd dual-db-sales-app
 npm install
+```
+
+### 3. Start the app
+
+```bash
 npm start
 ```
 
-Open http://localhost:3000.
+Open **http://localhost:3000**. The terminal prints the SQLite file path and the MongoDB connection string.
 
-- On first start the CSV is loaded into both databases. Run `npm run reset` (or use **Reset data from CSV** in the UI) to reload it.
-- MongoDB: if `MONGO_URI` is set, the app uses that server. Otherwise `mongodb-memory-server` downloads and runs a real `mongod`
-  binary, persisted to `data/mongo/`, so no MongoDB install is needed.
-- SQLite file: `data/sales.sqlite`.
+- **First start:** the CSV (`data/sales_data_dictionary.csv`) is loaded automatically: 12 rows SQL only, 12 NoSQL only,
+  12 in both.
+- **Later starts:** your edits are kept (SQLite in `data/sales.sqlite`, MongoDB in `data/mongo/`).
+- **Stop:** `Ctrl+C` stops the web server and MongoDB together.
+
+### 4. Configuration
+
+Everything has a working default. Set these only if you need to change something.
+
+| Setting | Default | How to change it |
+|---|---|---|
+| `PORT` | `3000` | `PORT=4000 npm start` |
+| `MONGO_URI` | not set: the app runs its own MongoDB in `data/mongo/` | `MONGO_URI="mongodb://localhost:27017" npm start` |
+| Reset the data | | `npm run reset`, or the **Reset data from CSV** button. Reloads the CSV into both databases and clears all edits |
+| Replication mode | Asynchronous, every 4 s | **Mode** switch in the UI. The interval is `intervalMs` in `src/replicator.js` |
+| Dataset | `data/sales_data_dictionary.csv` | Replace the file (same 5 columns), then `npm run reset` |
+
+On Windows PowerShell set a variable first, then start: `$env:PORT=4000; npm start`.
+
+### 5. Using your own MongoDB (optional)
+
+The app works without this. Use it if you want to look at the data in MongoDB Compass, or use a MongoDB you already run.
+
+- **Local MongoDB:** install MongoDB Community Server, start it, then run `MONGO_URI="mongodb://localhost:27017" npm start`.
+- **MongoDB Atlas (cloud):** create a free cluster, add a database user, allow your IP address under *Network Access*, copy
+  the connection string, then run `MONGO_URI="mongodb+srv://<user>:<password>@<cluster>/" npm start`.
+- The app uses the database `sales_dictionary` with the collections `records`, `replication_log` and `counters`.
+  Run `npm run reset` once against a new server, with the same `MONGO_URI`, to load the CSV.
+
+### 6. Looking inside the databases
+
+- **SQLite:** `sqlite3 data/sales.sqlite "select key, data_type, version, origin from records"`, or open the file with
+  [DB Browser for SQLite](https://sqlitebrowser.org). Tables: `records`, `replication_log`.
+- **MongoDB:** connect MongoDB Compass or `mongosh` to the connection string the app prints at start-up, then open
+  `sales_dictionary.records`.
+- **In the app:** the *SQL only* and *NoSQL only* search tabs, and the *SQL outbox* / *NoSQL outbox* log tabs.
+
+### 7. Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `No such built-in module: node:sqlite` | Node is too old. Install Node 22.13 or newer |
+| `EADDRINUSE: address already in use :::3000` | Another program uses port 3000. Run `PORT=4000 npm start` |
+| First `npm start` hangs or fails before printing `NoSQL : MongoDB at …` | The MongoDB download was blocked (firewall or proxy). Retry on another network, or install MongoDB and set `MONGO_URI` |
+| MongoDB fails to start after a crash | Stop the app, delete the `data/mongo/` folder, then `npm run reset` |
+| Strange data after experimenting | `npm run reset` |
 
 ## Project layout
 
