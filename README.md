@@ -3,7 +3,7 @@
 A web app that stores the **18,000 sales transactions** in `Sales_transactions_2022_2025.csv` across a **SQL** database
 (SQLite) and a **NoSQL** document database (MongoDB). You can search them, edit them, and replicate them between the two.
 
-**Screen recording (video, 1 min 41 s):** [docs/demo-full-walkthrough.mp4](docs/demo-full-walkthrough.mp4) ·
+**Screen recording (video, 1 min 5 s):** [docs/demo-full-walkthrough.mp4](docs/demo-full-walkthrough.mp4) ·
 **GIFs:** [search, edit and replication](docs/demo-1-search-edit-replication.gif) ·
 [create, replicate and delete](docs/demo-2-create-replicate-delete.gif) · **Handover guide:** [HANDOVER.md](HANDOVER.md) ·
 **Setup:** [Setup and configuration guide](#setup-and-configuration-guide)
