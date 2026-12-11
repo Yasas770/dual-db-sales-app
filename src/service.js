@@ -1,5 +1,6 @@
 import { csvRowToRecord, readCsv } from './csv.js'
-import { pickEditable, sameContent, validateRecordInput } from './record.js'
+import { pickEditable, sameContent, validateRecord } from './record.js'
+import { FACET_FIELDS, FIELDS, KEY_FIELD } from './schema.js'
 
 export class HttpError extends Error {
   constructor(status, message, details) {
@@ -11,23 +12,37 @@ export class HttpError extends Error {
 
 const NODES = ['sql', 'nosql']
 const PLACEMENTS = ['sql', 'nosql', 'both']
+const MAX_PAGE_SIZE = 200
 
 const assertNode = (node) => {
   if (!NODES.includes(node)) throw new HttpError(400, `node must be one of ${NODES.join(', ')}`)
 }
 
-const assertValid = (input, opts) => {
-  const errors = validateRecordInput(input, opts)
-  if (errors.length) throw new HttpError(400, 'Invalid record', errors)
+const assertValid = (rec, opts) => {
+  const errors = validateRecord(rec, opts)
+  if (errors.length) throw new HttpError(400, 'Invalid transaction', errors)
 }
 
 const locationOf = (sql, nosql) => (sql && nosql ? 'both' : sql ? 'sql' : 'nosql')
 
-export const createService = (stores, replicator) => {
-  const live = async (node, key) => {
-    const rec = await stores[node].get(key)
-    return rec && !rec.deleted ? rec : null
+const liveOnly = (rec) => (rec && !rec.deleted ? rec : null)
+
+// The CSV spells some values several ways ("Electronics", "electronics"); offer
+// one option per value, ignoring case, using the most readable spelling.
+const mergeSpellings = (values) => {
+  const byLower = new Map()
+  const score = (v) => (v === v.toLowerCase() || v === v.toUpperCase() ? 0 : 1)
+  for (const v of values) {
+    if (v === null || v === '') continue
+    const s = String(v)
+    const k = s.toLowerCase()
+    if (!byLower.has(k) || score(s) > score(byLower.get(k))) byLower.set(k, s)
   }
+  return [...byLower.values()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+}
+
+export const createService = (stores, replicator) => {
+  const live = async (node, key) => liveOnly(await stores[node].get(key))
 
   const stamp = (base, node) => ({
     ...base,
@@ -37,70 +52,97 @@ export const createService = (stores, replicator) => {
   })
 
   return {
-    // Every third row goes to SQL only, NoSQL only, or both (replicated), so the
-    // three groups are each exactly one third of the 36 dictionary entries.
+    schema() {
+      return { key: KEY_FIELD, fields: FIELDS }
+    },
+
+    // Rows are dealt in turn to SQL only, NoSQL only, or both (replicated), so
+    // each group is exactly one third of the transactions.
     async seed(csvPath) {
       await Promise.all(NODES.map((n) => stores[n].clear()))
       replicator.resetStats()
-      const rows = readCsv(csvPath).map(csvRowToRecord)
-      const placements = { sql: [], nosql: [], both: [] }
+      const seen = new Set()
+      const rows = []
+      let duplicates = 0
+      for (const row of readCsv(csvPath).map(csvRowToRecord)) {
+        if (seen.has(row.key)) {
+          duplicates++
+          continue
+        }
+        seen.add(row.key)
+        rows.push(row)
+      }
       const now = new Date().toISOString()
+      const groups = { sql: [], nosql: [], both: [] }
       for (const [i, row] of rows.entries()) {
         const placement = PLACEMENTS[i % 3]
-        placements[placement].push(row.key)
-        const rec = { ...row, replicated: placement === 'both', version: 1, updatedAt: now, origin: 'seed', deleted: false }
-        if (placement !== 'nosql') await stores.sql.seed(rec)
-        if (placement !== 'sql') await stores.nosql.seed(rec)
+        groups[placement].push({ ...row, replicated: placement === 'both', version: 1, updatedAt: now, origin: 'seed', deleted: false })
       }
-      replicator.record('seed', `Loaded ${rows.length} rows: ${placements.sql.length} SQL only, ${placements.nosql.length} NoSQL only, ${placements.both.length} in both`)
-      return { total: rows.length, placements }
+      await Promise.all([
+        stores.sql.seedMany([...groups.sql, ...groups.both]),
+        stores.nosql.seedMany([...groups.nosql, ...groups.both]),
+      ])
+      const counts = { sql: groups.sql.length, nosql: groups.nosql.length, both: groups.both.length }
+      replicator.record(
+        'seed',
+        `Loaded ${rows.length} transactions: ${counts.sql} SQL only, ${counts.nosql} NoSQL only, ${counts.both} in both` +
+          (duplicates ? ` (${duplicates} duplicate rows skipped)` : ''),
+      )
+      return { total: rows.length, duplicates, placements: counts }
     },
 
-    async search({ scope = 'all', q = '', dataType = '' }) {
-      if (scope !== 'all') {
-        assertNode(scope)
-        const recs = await stores[scope].search({ q, dataType })
-        const otherNode = scope === 'sql' ? 'nosql' : 'sql'
-        return Promise.all(
-          recs.map(async (r) => ({ key: r.key, location: (await live(otherNode, r.key)) ? 'both' : scope, [scope]: r })),
-        )
-      }
-      const [sqlRecs, nosqlRecs] = await Promise.all(NODES.map((n) => stores[n].search({ q, dataType })))
-      const keys = new Set([...sqlRecs, ...nosqlRecs].map((r) => r.key))
-      const results = await Promise.all(
-        [...keys].sort().map(async (key) => {
-          // A key may match the search on one node only (e.g. while copies differ),
-          // so fetch both copies rather than relying on the filtered lists.
-          const [sql, nosql] = await Promise.all([live('sql', key), live('nosql', key)])
-          const location = locationOf(sql, nosql)
-          const inSync = location !== 'both' || (sameContent(sql, nosql) && sql.version === nosql.version)
-          return { key, location, inSync, sql, nosql }
+    async facets() {
+      const entries = await Promise.all(
+        FACET_FIELDS.map(async (f) => {
+          const [a, b] = await Promise.all(NODES.map((n) => stores[n].distinct(f.name)))
+          return [f.name, { label: f.label, values: mergeSpellings([...a, ...b]) }]
         }),
       )
-      return results.filter((r) => r.sql || r.nosql)
+      return Object.fromEntries(entries)
+    },
+
+    async search({ scope = 'all', q = '', filters = {}, page = 1, pageSize = 50 }) {
+      if (scope !== 'all') assertNode(scope)
+      const size = Math.min(Math.max(Number(pageSize) || 50, 1), MAX_PAGE_SIZE)
+      const pageNo = Math.max(Number(page) || 1, 1)
+
+      const nodes = scope === 'all' ? NODES : [scope]
+      const keyLists = await Promise.all(nodes.map((n) => stores[n].searchKeys({ q, filters })))
+      const keys = [...new Set(keyLists.flat())].sort()
+      const pageKeys = keys.slice((pageNo - 1) * size, pageNo * size)
+
+      // Fetch both copies of the page: a key may match on one node only, e.g.
+      // while the copies differ, and the location badge needs both anyway.
+      const [sqlMap, nosqlMap] = await Promise.all(NODES.map((n) => stores[n].getMany(pageKeys)))
+      const items = pageKeys.map((key) => {
+        const sql = liveOnly(sqlMap.get(key))
+        const nosql = liveOnly(nosqlMap.get(key))
+        const location = locationOf(sql, nosql)
+        const inSync = location !== 'both' || (sameContent(sql, nosql) && sql.version === nosql.version)
+        return { key, location, inSync, sql, nosql }
+      })
+      return { total: keys.length, page: pageNo, pageSize: size, items }
     },
 
     async getOne(key) {
       const [sql, nosql] = await Promise.all([live('sql', key), live('nosql', key)])
-      if (!sql && !nosql) throw new HttpError(404, `No record ${key}`)
+      if (!sql && !nosql) throw new HttpError(404, `No transaction ${key}`)
       return { key, location: locationOf(sql, nosql), sql, nosql }
     },
 
     async create(input) {
-      assertValid(input, { requireKey: true })
       const placement = input.placement
       if (!PLACEMENTS.includes(placement)) throw new HttpError(400, `placement must be one of ${PLACEMENTS.join(', ')}`)
-      const key = input.key.trim()
+      const key = String(input.key ?? '').trim()
+      const fields = pickEditable(input)
+      assertValid({ key, ...fields }, { requireKey: true })
       if ((await live('sql', key)) || (await live('nosql', key))) throw new HttpError(409, `${key} already exists`)
 
       const writeTo = placement === 'both' ? (input.writeTo ?? 'sql') : placement
       assertNode(writeTo)
       // Re-creating a deleted replicated key must outrank its tombstone.
       const tombstone = await stores[writeTo].get(key)
-      const rec = stamp(
-        { key, ...pickEditable(input), replicated: placement === 'both', deleted: false, version: tombstone?.version ?? 0 },
-        writeTo,
-      )
+      const rec = stamp({ key, ...fields, replicated: placement === 'both', deleted: false, version: tombstone?.version ?? 0 }, writeTo)
       await stores[writeTo].writeLocal(rec, 'insert')
       await replicator.afterWrite()
       return rec
@@ -146,23 +188,30 @@ export const createService = (stores, replicator) => {
     },
 
     async status() {
-      const [all, sqlCount, nosqlCount, sqlPending, nosqlPending] = await Promise.all([
-        this.search({}),
-        stores.sql.count(),
-        stores.nosql.count(),
-        stores.sql.pendingLog(),
-        stores.nosql.pendingLog(),
+      const [sqlVersions, nosqlVersions, sqlPending, nosqlPending] = await Promise.all([
+        stores.sql.liveVersions(),
+        stores.nosql.liveVersions(),
+        stores.sql.pendingCount(),
+        stores.nosql.pendingCount(),
       ])
       const placement = { sql: 0, nosql: 0, both: 0 }
-      for (const r of all) placement[r.location]++
+      let outOfSync = 0
+      for (const [key, fp] of sqlVersions) {
+        if (!nosqlVersions.has(key)) placement.sql++
+        else {
+          placement.both++
+          if (nosqlVersions.get(key) !== fp) outOfSync++
+        }
+      }
+      placement.nosql = nosqlVersions.size - placement.both
       return {
         nodes: {
-          sql: { label: stores.sql.label, records: sqlCount, pending: sqlPending.length },
-          nosql: { label: stores.nosql.label, records: nosqlCount, pending: nosqlPending.length },
+          sql: { label: stores.sql.label, records: sqlVersions.size, pending: sqlPending },
+          nosql: { label: stores.nosql.label, records: nosqlVersions.size, pending: nosqlPending },
         },
-        total: all.length,
+        total: placement.sql + placement.nosql + placement.both,
         placement,
-        outOfSync: all.filter((r) => !r.inSync).length,
+        outOfSync,
         replication: { ...replicator.state, stats: replicator.stats },
       }
     },

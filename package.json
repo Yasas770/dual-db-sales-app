@@ -1,7 +1,7 @@
 {
   "name": "dual-db-sales-app",
   "version": "1.0.0",
-  "description": "Sales data dictionary stored across SQLite (SQL) and MongoDB (NoSQL) with search, editing and replication",
+  "description": "Sales transactions 2022-2025 stored across SQLite (SQL) and MongoDB (NoSQL) with search, editing and replication",
   "type": "module",
   "main": "src/server.js",
   "scripts": {

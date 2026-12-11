@@ -107,7 +107,12 @@ input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px s
 .check-result { margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: var(--bg); }
 .check-result ul { margin: 6px 0 0; padding-left: 18px; }
 
-.search-row { display: grid; grid-template-columns: auto 1fr 160px; gap: 10px; align-items: center; }
+.search-row { display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: center; }
+.filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 10px; }
+.pager { display: flex; justify-content: flex-end; align-items: center; gap: 12px; margin-top: 12px; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.nowrap { white-space: nowrap; }
+.sub-cell { display: block; color: var(--muted); font-size: 12px; }
 .tabs { display: inline-flex; gap: 4px; background: var(--bg); padding: 3px; border-radius: 9px; }
 .tabs button { border: 0; background: transparent; padding: 6px 12px; border-radius: 7px; white-space: nowrap; }
 .tabs button.on { background: var(--surface); box-shadow: 0 1px 2px rgba(0,0,0,.12); font-weight: 600; }
@@ -142,11 +147,15 @@ tr.flash td { animation: flash 1.6s ease-out; }
 .empty { color: var(--muted); padding: 16px 0; text-align: center; }
 
 dialog {
-  border: 1px solid var(--border); border-radius: 14px; padding: 0; width: min(620px, calc(100vw - 32px));
+  border: 1px solid var(--border); border-radius: 14px; padding: 0; width: min(880px, calc(100vw - 32px)); max-height: calc(100vh - 48px);
   background: var(--surface); color: var(--text);
 }
 dialog::backdrop { background: rgba(10, 14, 22, .45); }
-dialog form { padding: 20px 22px; display: grid; gap: 12px; }
+dialog form { padding: 20px 22px; display: grid; gap: 12px; max-height: calc(100vh - 50px); overflow-y: auto; }
+.field-group { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 12px; padding: 10px 12px 12px; }
+.copies-note { font-size: 13px; margin: 0; }
+.copies-note table { margin-top: 6px; }
+.dialog-actions { position: sticky; bottom: -20px; background: var(--surface); padding: 10px 0 4px; }
 label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
 label.inline { display: inline-flex; align-items: center; gap: 6px; margin-right: 14px; color: var(--text); }
 label.inline input { width: auto; }
@@ -176,6 +185,7 @@ legend { font-size: 13px; color: var(--muted); padding: 0 4px; }
   .tabs { overflow-x: auto; max-width: 100%; }
   .control.actions { margin-left: 0; flex-wrap: wrap; }
   .two, .copies { grid-template-columns: 1fr; }
+  .field-group { grid-template-columns: 1fr 1fr; }
   .log-list li { grid-template-columns: 70px 1fr; }
   .log-list li span:last-child { grid-column: 1 / -1; }
 }

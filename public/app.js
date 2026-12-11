@@ -1,10 +1,30 @@
 const $ = (sel) => document.querySelector(sel)
 const NODE_LABEL = { sql: 'SQLite', nosql: 'MongoDB' }
 const LOCATION_LABEL = { sql: 'SQL', nosql: 'NoSQL', both: 'Both' }
-const FIELDS = ['description', 'dataType', 'exampleValue', 'businessMeaning']
-const FIELD_LABEL = { description: 'Description', dataType: 'Type', exampleValue: 'Example', businessMeaning: 'Meaning' }
+const GROUP_LABEL = {
+  order: 'Order',
+  customer: 'Customer',
+  store: 'Store',
+  product: 'Product',
+  pricing: 'Pricing',
+  fulfilment: 'Payment, shipping and returns',
+  other: 'Other',
+}
+const PAGE_SIZE = 50
 
-const ui = { scope: 'all', q: '', dataType: '', logTab: 'events', results: [], status: null, editing: null, flashKey: null }
+const ui = {
+  schema: null,
+  facets: {},
+  scope: 'all',
+  q: '',
+  filters: {},
+  page: 1,
+  logTab: 'events',
+  result: { total: 0, items: [] },
+  status: null,
+  editing: null,
+  flashKey: null,
+}
 
 const esc = (v) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
@@ -38,12 +58,15 @@ const isNewer = (a, b) =>
 
 // The copy shown for a row: the scoped node's copy, or the newer of the two.
 const shownCopy = (item) => {
-  if (ui.scope !== 'all') return item[ui.scope]
+  if (ui.scope !== 'all' && item[ui.scope]) return item[ui.scope]
   if (item.sql && item.nosql) return isNewer(item.sql, item.nosql) ? item.sql : item.nosql
   return item.sql ?? item.nosql
 }
 
 const fmtTime = (iso) => (iso ? new Date(iso).toLocaleTimeString() : '')
+const fmtNum = (n) => (n === null || n === undefined ? '' : Number(n).toLocaleString())
+const fmtMoney = (n) =>
+  n === null || n === undefined ? '' : Number(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
 /* ---------- status cards ---------- */
 
@@ -53,19 +76,19 @@ const renderCards = () => {
   const node = (n) => `
     <div class="card ${n}">
       <div class="label">${esc(s.nodes[n].label)}</div>
-      <div class="big">${s.nodes[n].records}</div>
-      <div class="detail">records · ${s.nodes[n].pending} change${s.nodes[n].pending === 1 ? '' : 's'} queued to replicate</div>
+      <div class="big">${fmtNum(s.nodes[n].records)}</div>
+      <div class="detail">transactions · ${s.nodes[n].pending} change${s.nodes[n].pending === 1 ? '' : 's'} queued to replicate</div>
     </div>`
   $('#cards').innerHTML = `
     ${node('sql')}
     ${node('nosql')}
     <div class="card both">
-      <div class="label">Distinct records</div>
-      <div class="big">${s.total}</div>
+      <div class="label">Distinct transactions</div>
+      <div class="big">${fmtNum(s.total)}</div>
       <div class="detail">
-        <span class="badge sql">SQL only ${s.placement.sql}</span>
-        <span class="badge nosql">NoSQL only ${s.placement.nosql}</span>
-        <span class="badge both">Both ${s.placement.both}</span>
+        <span class="badge sql">SQL only ${fmtNum(s.placement.sql)}</span>
+        <span class="badge nosql">NoSQL only ${fmtNum(s.placement.nosql)}</span>
+        <span class="badge both">Both ${fmtNum(s.placement.both)}</span>
       </div>
     </div>
     <div class="card">
@@ -86,13 +109,29 @@ const renderCards = () => {
     : 'Link down: both databases accept writes, changes queue until reconnect'
 }
 
+/* ---------- filters ---------- */
+
+const renderFilters = () => {
+  $('#filters').innerHTML = Object.entries(ui.facets)
+    .map(
+      ([name, facet]) => `
+      <label>${esc(facet.label)}
+        <select data-filter="${esc(name)}">
+          <option value="">All</option>
+          ${facet.values.map((v) => `<option ${ui.filters[name] === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}
+        </select>
+      </label>`,
+    )
+    .join('')
+}
+
 /* ---------- results ---------- */
 
 const diffNote = (item) => {
   if (ui.scope !== 'all' || item.location !== 'both' || item.inSync) return ''
-  const fields = FIELDS.filter((f) => item.sql[f] !== item.nosql[f])
-  const parts = fields.map((f) => `${FIELD_LABEL[f]}: SQL “${esc(item.sql[f])}” vs NoSQL “${esc(item.nosql[f])}”`)
-  return `<span class="diff">⚠ Replicas differ${parts.length ? ` — ${parts.join('; ')}` : ' (versions only)'}</span>`
+  const fields = ui.schema.fields.filter((f) => item.sql[f.name] !== item.nosql[f.name])
+  const parts = fields.map((f) => `${esc(f.label)}: SQL “${esc(item.sql[f.name])}” vs NoSQL “${esc(item.nosql[f.name])}”`)
+  return `<span class="diff">⚠ Replicas differ${parts.length ? `: ${parts.join('; ')}` : ' (versions only)'}</span>`
 }
 
 const locationBadge = (item, rec) => {
@@ -111,16 +150,20 @@ const versionCell = (item) => {
 }
 
 const renderRows = () => {
-  const rows = ui.results.map((item) => {
+  const { items, total } = ui.result
+  const rows = items.map((item) => {
     const rec = shownCopy(item)
     const canReplicate = !rec.replicated && item.location !== 'both'
     return `
       <tr data-key="${esc(item.key)}" class="${ui.flashKey === item.key ? 'flash' : ''}">
-        <td class="key">${esc(item.key)}</td>
-        <td>${esc(rec.description)}${diffNote(item)}</td>
-        <td>${esc(rec.dataType)}</td>
-        <td>${esc(rec.exampleValue)}</td>
-        <td>${esc(rec.businessMeaning)}</td>
+        <td class="key">${esc(item.key)}<span class="sub-cell">${esc(rec.orderId)}</span></td>
+        <td class="nowrap">${esc(rec.orderDate)}</td>
+        <td>${esc(rec.customerName || rec.customerId)}<span class="sub-cell">${esc(rec.customerSegment)}</span></td>
+        <td>${esc(rec.productName || rec.productId)}<span class="sub-cell">${esc(rec.productCategory)}</span>${diffNote(item)}</td>
+        <td>${esc(rec.city)}<span class="sub-cell">${esc(rec.country)}</span></td>
+        <td class="num">${fmtNum(rec.quantity)}</td>
+        <td class="num">${fmtMoney(rec.salesAmount)}</td>
+        <td>${esc(rec.orderStatus)}</td>
         <td>${locationBadge(item, rec)}</td>
         <td>${versionCell(item)}</td>
         <td class="actions">
@@ -129,16 +172,26 @@ const renderRows = () => {
         </td>
       </tr>`
   })
-  $('#rows').innerHTML = rows.join('') || `<tr><td colspan="8" class="empty">No records match this search.</td></tr>`
+  $('#rows').innerHTML = rows.join('') || `<tr><td colspan="11" class="empty">No transactions match this search.</td></tr>`
   const where = { all: 'across both databases', sql: 'in SQLite', nosql: 'in MongoDB' }[ui.scope]
-  $('#result-count').textContent = `${ui.results.length} record${ui.results.length === 1 ? '' : 's'} ${where}`
+  $('#result-count').textContent = `${fmtNum(total)} transaction${total === 1 ? '' : 's'} ${where}`
+  const first = total ? (ui.result.page - 1) * ui.result.pageSize + 1 : 0
+  const last = Math.min(ui.result.page * ui.result.pageSize, total)
+  $('#page-info').textContent = total ? `${fmtNum(first)}–${fmtNum(last)} of ${fmtNum(total)}` : ''
+  $('#btn-prev').disabled = ui.result.page <= 1
+  $('#btn-next').disabled = last >= total
   ui.flashKey = null
 }
 
 const loadResults = async () => {
-  const params = new URLSearchParams({ scope: ui.scope, q: ui.q, dataType: ui.dataType })
-  ui.results = await api(`/records?${params}`)
+  const params = new URLSearchParams({ scope: ui.scope, q: ui.q, page: ui.page, pageSize: PAGE_SIZE, ...ui.filters })
+  ui.result = await api(`/records?${params}`)
   renderRows()
+}
+
+const searchFromStart = () => {
+  ui.page = 1
+  loadResults()
 }
 
 /* ---------- log ---------- */
@@ -157,8 +210,8 @@ const renderLog = (log) => {
       <td><span class="badge ${esc(e.status)}">${esc(e.status)}</span></td><td>${esc(e.note ?? '')}</td><td>${fmtTime(e.createdAt)}</td></tr>`,
   )
   $('#log').innerHTML = rows.length
-    ? `<div class="table-wrap"><table><thead><tr><th>Seq</th><th>Record</th><th>Op</th><th>Version</th><th>Status</th><th>Result</th><th>Logged</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`
-    : `<p class="empty">The ${NODE_LABEL[ui.logTab]} outbox is empty. Edit a replicated record to add an entry.</p>`
+    ? `<div class="table-wrap"><table><thead><tr><th>Seq</th><th>Transaction</th><th>Op</th><th>Version</th><th>Status</th><th>Result</th><th>Logged</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`
+    : `<p class="empty">The ${NODE_LABEL[ui.logTab]} outbox is empty. Edit a replicated transaction to add an entry.</p>`
 }
 
 const refresh = async () => {
@@ -173,16 +226,48 @@ const refresh = async () => {
 
 const form = $('#editor-form')
 
+const INPUT_TYPE = { int: 'number', real: 'number', date: 'date', time: 'text', text: 'text' }
+
+const fieldInput = (f) => {
+  if (f.options) {
+    return `<select name="${f.name}"><option value=""></option>${f.options.map((o) => `<option>${esc(o)}</option>`).join('')}</select>`
+  }
+  const step = f.type === 'real' ? ' step="any"' : f.type === 'int' ? ' step="1"' : ''
+  const hint = f.type === 'time' ? ' placeholder="HH:MM:SS"' : ''
+  return `<input name="${f.name}" type="${INPUT_TYPE[f.type]}"${step}${hint} />`
+}
+
+const buildEditorFields = () => {
+  const groups = new Map()
+  for (const f of ui.schema.fields) {
+    if (!groups.has(f.group)) groups.set(f.group, [])
+    groups.get(f.group).push(f)
+  }
+  $('#editor-fields').innerHTML = [...groups]
+    .map(
+      ([group, fields]) => `
+      <fieldset class="field-group">
+        <legend>${esc(GROUP_LABEL[group] ?? group)}</legend>
+        ${fields.map((f) => `<label>${esc(f.label)}${f.required ? ' *' : ''}${fieldInput(f)}</label>`).join('')}
+      </fieldset>`,
+    )
+    .join('')
+}
+
 const fillForm = (rec) => {
-  for (const f of ['key', ...FIELDS]) form.elements[f].value = rec?.[f] ?? ''
+  form.elements.key.value = rec?.key ?? ''
+  for (const f of ui.schema.fields) form.elements[f.name].value = rec?.[f.name] ?? ''
 }
 
 const renderCopies = (item) => {
   if (!item || item.location !== 'both') return ''
-  const copy = (n) => `
-    <div class="copy"><span class="badge ${n}">${NODE_LABEL[n]} · v${item[n].version}</span>
-      <dl>${FIELDS.map((f) => `<dt>${FIELD_LABEL[f]}</dt><dd>${esc(item[n][f])}</dd>`).join('')}</dl></div>`
-  return `<div class="copies">${copy('sql')}${copy('nosql')}</div>`
+  const differing = ui.schema.fields.filter((f) => item.sql[f.name] !== item.nosql[f.name])
+  const head = `<span class="badge sql">SQLite v${item.sql.version}</span> <span class="badge nosql">MongoDB v${item.nosql.version}</span>`
+  if (!differing.length) return `<p class="copies-note">${head} Both copies are identical.</p>`
+  return `<div class="copies-note">${head} <b class="badge warn">${differing.length} field${differing.length === 1 ? '' : 's'} differ</b>
+    <table><thead><tr><th>Field</th><th>SQLite</th><th>MongoDB</th></tr></thead><tbody>
+    ${differing.map((f) => `<tr><td>${esc(f.label)}</td><td>${esc(item.sql[f.name])}</td><td>${esc(item.nosql[f.name])}</td></tr>`).join('')}
+    </tbody></table></div>`
 }
 
 const syncEditorFields = () => {
@@ -205,25 +290,23 @@ const openEditor = (item) => {
     $('#editor-title').textContent = `Edit ${item.key}`
   } else {
     fillForm(null)
-    form.elements.dataType.value = 'Text'
     form.elements.placement.value = 'both'
     form.elements.node.value = 'sql'
-    $('#editor-title').textContent = 'New record'
+    $('#editor-title').textContent = 'New transaction'
   }
   $('#editor-copies').innerHTML = renderCopies(item)
   syncEditorFields()
   $('#editor').showModal()
+  form.scrollTop = 0
 }
 
-const loadFull = async (key) => {
-  const item = await api(`/records/${encodeURIComponent(key)}`)
-  return { ...item, inSync: true }
-}
+const loadFull = (key) => api(`/records/${encodeURIComponent(key)}`)
 
 const showFormError = (err) => {
   const el = $('#editor-error')
   el.textContent = err.details ? err.details.join(' ') : err.message
   el.hidden = false
+  el.scrollIntoView({ block: 'nearest' })
 }
 
 form.addEventListener('change', (e) => {
@@ -233,7 +316,7 @@ form.addEventListener('change', (e) => {
 
 form.addEventListener('submit', async (e) => {
   e.preventDefault()
-  const values = Object.fromEntries(FIELDS.map((f) => [f, form.elements[f].value]))
+  const values = Object.fromEntries(ui.schema.fields.map((f) => [f.name, form.elements[f.name].value]))
   try {
     if (ui.editing) {
       const node = form.elements.node.value
@@ -279,7 +362,7 @@ $('#rows').addEventListener('click', async (e) => {
     if (btn.dataset.act === 'edit') {
       openEditor(await loadFull(key))
     } else {
-      const item = ui.results.find((r) => r.key === key)
+      const item = ui.result.items.find((r) => r.key === key)
       await api(`/records/${encodeURIComponent(key)}/replicate?from=${item.location}`, { method: 'POST' })
       toast(`${key} will now be kept in both databases`)
       ui.flashKey = key
@@ -301,7 +384,7 @@ $('#scope-tabs').addEventListener('click', (e) => {
   if (!b) return
   ui.scope = b.dataset.scope
   setTab('#scope-tabs', 'scope', ui.scope)
-  loadResults()
+  searchFromStart()
 })
 
 let searchTimer
@@ -309,11 +392,24 @@ $('#q').addEventListener('input', (e) => {
   clearTimeout(searchTimer)
   searchTimer = setTimeout(() => {
     ui.q = e.target.value.trim()
-    loadResults()
-  }, 200)
+    searchFromStart()
+  }, 250)
 })
-$('#dataType').addEventListener('change', (e) => {
-  ui.dataType = e.target.value
+
+$('#filters').addEventListener('change', (e) => {
+  const name = e.target.dataset.filter
+  if (!name) return
+  if (e.target.value) ui.filters[name] = e.target.value
+  else delete ui.filters[name]
+  searchFromStart()
+})
+
+$('#btn-prev').addEventListener('click', () => {
+  ui.page = Math.max(ui.page - 1, 1)
+  loadResults()
+})
+$('#btn-next').addEventListener('click', () => {
+  ui.page++
   loadResults()
 })
 
@@ -359,27 +455,37 @@ $('#btn-check').addEventListener('click', action(async () => {
   const r = await api('/replication/check')
   const el = $('#check-result')
   el.hidden = false
+  const shown = r.mismatches.slice(0, 20)
   el.innerHTML = r.mismatches.length
-    ? `<b class="badge warn">${r.mismatches.length} of ${r.checked} replicated records differ</b><ul>${r.mismatches
+    ? `<b class="badge warn">${r.mismatches.length} of ${fmtNum(r.checked)} replicated transactions differ</b><ul>${shown
         .map((m) => `<li><span class="key">${esc(m.key)}</span>: ${esc(m.problem)}</li>`)
-        .join('')}</ul>`
-    : `<span class="badge ok">✓ All ${r.checked} replicated records are identical in SQLite and MongoDB</span>`
+        .join('')}</ul>${r.mismatches.length > shown.length ? `<p class="muted">…and ${r.mismatches.length - shown.length} more</p>` : ''}`
+    : `<span class="badge ok">✓ All ${fmtNum(r.checked)} replicated transactions are identical in SQLite and MongoDB</span>`
 }))
 
 $('#btn-repair').addEventListener('click', action(async () => {
   const r = await api('/replication/repair', { method: 'POST' })
-  toast(r.skipped ? 'Link is down: reconnect before repairing' : `Repaired ${r.repaired} record${r.repaired === 1 ? '' : 's'}`, r.skipped)
+  toast(r.skipped ? 'Link is down: reconnect before repairing' : `Repaired ${r.repaired} transaction${r.repaired === 1 ? '' : 's'}`, r.skipped)
   $('#check-result').hidden = true
 }))
 
 $('#btn-reset').addEventListener('click', action(async () => {
   if (!confirm('Reload the CSV into both databases? All edits will be lost.')) return
   const r = await api('/reset', { method: 'POST' })
-  toast(`Loaded ${r.total} rows: ${r.placements.sql.length} SQL, ${r.placements.nosql.length} NoSQL, ${r.placements.both.length} both`)
+  toast(`Loaded ${fmtNum(r.total)} transactions: ${fmtNum(r.placements.sql)} SQL, ${fmtNum(r.placements.nosql)} NoSQL, ${fmtNum(r.placements.both)} both`)
   $('#check-result').hidden = true
+  ui.facets = await api('/facets')
+  renderFilters()
 }))
 
-setTab('#scope-tabs', 'scope', ui.scope)
-setTab('#log-tabs', 'log', ui.logTab)
-refresh()
-setInterval(() => refresh().catch(() => {}), 2000)
+const init = async () => {
+  ;[ui.schema, ui.facets] = await Promise.all([api('/schema'), api('/facets')])
+  buildEditorFields()
+  renderFilters()
+  setTab('#scope-tabs', 'scope', ui.scope)
+  setTab('#log-tabs', 'log', ui.logTab)
+  await refresh()
+  setInterval(() => refresh().catch(() => {}), 2000)
+}
+
+init().catch((err) => toast(err.message, true))

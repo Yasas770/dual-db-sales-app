@@ -2,14 +2,21 @@ import { mkdirSync } from 'node:fs'
 import { MongoClient } from 'mongodb'
 import { MongoMemoryServer } from 'mongodb-memory-server'
 import { isNewer } from './record.js'
+import { FIELDS, SEARCH_FIELDS, fieldByName, isNumeric } from './schema.js'
+
+const getPath = (doc, path) => path.split('.').reduce((o, k) => o?.[k], doc)
+
+const setPath = (doc, path, value) => {
+  const parts = path.split('.')
+  let o = doc
+  for (const p of parts.slice(0, -1)) o = o[p] ??= {}
+  o[parts.at(-1)] = value
+}
 
 const docToRecord = (doc) =>
   doc && {
     key: doc._id,
-    description: doc.description,
-    dataType: doc.dataType,
-    exampleValue: doc.exampleValue,
-    businessMeaning: doc.businessMeaning,
+    ...Object.fromEntries(FIELDS.map((f) => [f.name, getPath(doc, f.path) ?? (isNumeric(f) ? null : '')])),
     replicated: doc.meta.replicated,
     version: doc.meta.version,
     updatedAt: doc.meta.updatedAt,
@@ -17,22 +24,15 @@ const docToRecord = (doc) =>
     deleted: doc.meta.deleted,
   }
 
-// Documents keep replication metadata in a nested sub-document, the natural
-// shape for a document store, while SQL keeps it as flat columns.
-const recordToDoc = (r) => ({
-  _id: r.key,
-  description: r.description,
-  dataType: r.dataType,
-  exampleValue: r.exampleValue,
-  businessMeaning: r.businessMeaning,
-  meta: {
-    replicated: r.replicated,
-    version: r.version,
-    updatedAt: r.updatedAt,
-    origin: r.origin,
-    deleted: r.deleted,
-  },
-})
+// A transaction is one document with customer, store, product, pricing and
+// fulfilment as nested sub-documents, the natural shape for a document store.
+// SQLite holds the same data as one flat row of typed columns.
+const recordToDoc = (r) => {
+  const doc = { _id: r.key }
+  for (const f of FIELDS) setPath(doc, f.path, r[f.name])
+  doc.meta = { replicated: r.replicated, version: r.version, updatedAt: r.updatedAt, origin: r.origin, deleted: r.deleted }
+  return doc
+}
 
 const docToLog = (doc) => ({
   seq: doc._id,
@@ -59,12 +59,13 @@ const startMongo = async (dbPath) => {
 export const createMongoStore = async (dbPath) => {
   const { uri, server } = await startMongo(dbPath)
   const client = await new MongoClient(uri).connect()
-  const db = client.db('sales_dictionary')
-  const records = db.collection('records')
+  const db = client.db('sales')
+  const transactions = db.collection('transactions')
   const log = db.collection('replication_log')
   const counters = db.collection('counters')
   await log.createIndex({ status: 1, _id: 1 })
-  await records.createIndex({ dataType: 1 })
+  await transactions.createIndex({ 'store.country': 1 })
+  await transactions.createIndex({ 'meta.replicated': 1 })
 
   const nextSeq = async () => {
     const res = await counters.findOneAndUpdate(
@@ -75,7 +76,7 @@ export const createMongoStore = async (dbPath) => {
     return res.value
   }
 
-  const save = (r) => records.replaceOne({ _id: r.key }, recordToDoc(r), { upsert: true })
+  const save = (r) => transactions.replaceOne({ _id: r.key }, recordToDoc(r), { upsert: true })
 
   return {
     name: 'nosql',
@@ -83,27 +84,54 @@ export const createMongoStore = async (dbPath) => {
     uri,
 
     async get(key) {
-      return docToRecord(await records.findOne({ _id: key }))
+      return docToRecord(await transactions.findOne({ _id: key }))
     },
 
-    async search({ q = '', dataType = '', includeDeleted = false } = {}) {
-      const filter = {}
+    async getMany(keys) {
+      const docs = await transactions.find({ _id: { $in: keys } }).toArray()
+      return new Map(docs.map((d) => [d._id, docToRecord(d)]))
+    },
+
+    async searchKeys({ q = '', filters = {}, includeDeleted = false } = {}) {
+      const and = []
       if (q) {
         const rx = { $regex: escapeRegex(q), $options: 'i' }
-        filter.$or = ['_id', 'description', 'exampleValue', 'businessMeaning', 'dataType'].map((f) => ({ [f]: rx }))
+        and.push({ $or: ['_id', ...SEARCH_FIELDS.map((f) => f.path)].map((p) => ({ [p]: rx })) })
       }
-      if (dataType) filter.dataType = dataType
-      if (!includeDeleted) filter['meta.deleted'] = false
-      const docs = await records.find(filter).sort({ _id: 1 }).toArray()
-      return docs.map(docToRecord)
+      for (const [name, value] of Object.entries(filters)) {
+        if (value === '' || value === undefined) continue
+        const f = fieldByName[name]
+        and.push({ [f.path]: isNumeric(f) ? Number(value) : { $regex: `^${escapeRegex(value)}$`, $options: 'i' } })
+      }
+      if (!includeDeleted) and.push({ 'meta.deleted': false })
+      const docs = await transactions
+        .find(and.length ? { $and: and } : {}, { projection: { _id: 1 } })
+        .sort({ _id: 1 })
+        .toArray()
+      return docs.map((d) => d._id)
+    },
+
+    async distinct(name) {
+      return transactions.distinct(fieldByName[name].path, { 'meta.deleted': false })
+    },
+
+    async liveVersions() {
+      const docs = await transactions
+        .find({ 'meta.deleted': false }, { projection: { 'meta.version': 1, 'meta.updatedAt': 1 } })
+        .toArray()
+      return new Map(docs.map((d) => [d._id, `${d.meta.version}|${d.meta.updatedAt}`]))
+    },
+
+    async listReplicated() {
+      return (await transactions.find({ 'meta.replicated': true }).toArray()).map(docToRecord)
     },
 
     async count() {
-      return records.countDocuments({ 'meta.deleted': false })
+      return transactions.countDocuments({ 'meta.deleted': false })
     },
 
-    async seed(record) {
-      await save(record)
+    async seedMany(records) {
+      if (records.length) await transactions.insertMany(records.map(recordToDoc), { ordered: false })
     },
 
     async writeLocal(record, op) {
@@ -122,15 +150,15 @@ export const createMongoStore = async (dbPath) => {
     },
 
     async hardDelete(key) {
-      await records.deleteOne({ _id: key })
+      await transactions.deleteOne({ _id: key })
     },
 
     async applyRemote(incoming) {
-      const local = docToRecord(await records.findOne({ _id: incoming.key }))
+      const local = docToRecord(await transactions.findOne({ _id: incoming.key }))
       if (local && !isNewer(incoming, local)) return { applied: false, local }
       // Conditional replace guards against a local write racing in between.
       const guard = local ? { _id: incoming.key, 'meta.version': local.version, 'meta.updatedAt': local.updatedAt } : { _id: incoming.key }
-      const res = await records.replaceOne(guard, recordToDoc(incoming), { upsert: !local })
+      const res = await transactions.replaceOne(guard, recordToDoc(incoming), { upsert: !local })
       if (local && res.matchedCount === 0) return this.applyRemote(incoming)
       return { applied: true, local }
     },
@@ -138,6 +166,10 @@ export const createMongoStore = async (dbPath) => {
     async pendingLog() {
       const docs = await log.find({ status: 'pending' }).sort({ _id: 1 }).toArray()
       return docs.map(docToLog)
+    },
+
+    async pendingCount() {
+      return log.countDocuments({ status: 'pending' })
     },
 
     async markLog(seq, status, note) {
@@ -150,7 +182,7 @@ export const createMongoStore = async (dbPath) => {
     },
 
     async clear() {
-      await Promise.all([records.deleteMany({}), log.deleteMany({}), counters.deleteMany({})])
+      await Promise.all([transactions.deleteMany({}), log.deleteMany({}), counters.deleteMany({})])
     },
 
     async close() {

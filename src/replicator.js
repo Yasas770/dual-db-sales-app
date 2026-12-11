@@ -72,10 +72,7 @@ export const createReplicator = (stores, { intervalMs = 4000 } = {}) => {
   }
 
   const replicatedPairs = async () => {
-    const [sqlRecs, nosqlRecs] = await Promise.all([
-      stores.sql.search({ includeDeleted: true }),
-      stores.nosql.search({ includeDeleted: true }),
-    ])
+    const [sqlRecs, nosqlRecs] = await Promise.all([stores.sql.listReplicated(), stores.nosql.listReplicated()])
     const byKey = new Map()
     for (const r of sqlRecs) byKey.set(r.key, { key: r.key, sql: r, nosql: null })
     for (const r of nosqlRecs) {
@@ -83,7 +80,17 @@ export const createReplicator = (stores, { intervalMs = 4000 } = {}) => {
       pair.nosql = r
       byKey.set(r.key, pair)
     }
-    return [...byKey.values()].filter((p) => p.sql?.replicated || p.nosql?.replicated)
+    // A copy that is not (yet) flagged as replicated on its side still counts.
+    const pairs = [...byKey.values()]
+    const [sqlExtra, nosqlExtra] = await Promise.all([
+      stores.sql.getMany(pairs.filter((p) => !p.sql).map((p) => p.key)),
+      stores.nosql.getMany(pairs.filter((p) => !p.nosql).map((p) => p.key)),
+    ])
+    for (const p of pairs) {
+      p.sql ??= sqlExtra.get(p.key) ?? null
+      p.nosql ??= nosqlExtra.get(p.key) ?? null
+    }
+    return pairs
   }
 
   const describeDiff = ({ sql, nosql }) => {
@@ -111,7 +118,8 @@ export const createReplicator = (stores, { intervalMs = 4000 } = {}) => {
       const loser = other(winnerNode)
       // Bump the version so the repaired copy is strictly newer on both sides.
       const fixed = { ...winner, version: Math.max(m.sql?.version ?? 0, m.nosql?.version ?? 0) + 1, updatedAt: new Date().toISOString() }
-      await stores[winnerNode].seed(fixed)
+      await stores[winnerNode].hardDelete(fixed.key)
+      await stores[winnerNode].seedMany([fixed])
       await loser.applyRemote(fixed)
       stats.repaired++
       record('repaired', `${m.key}: ${m.problem} → repaired from ${winnerNode}`, m.key)

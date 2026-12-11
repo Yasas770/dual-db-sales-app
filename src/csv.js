@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs'
+import { pickEditable } from './record.js'
+import { FIELDS, KEY_FIELD } from './schema.js'
 
-// Minimal RFC 4180 parser: the dictionary has quoted fields containing commas.
+// Minimal RFC 4180 parser for quoted fields containing commas.
 const parseLine = (line) => {
   const fields = []
   let current = ''
@@ -42,9 +44,6 @@ export const readCsv = (path) => {
 }
 
 export const csvRowToRecord = (row) => ({
-  key: row.Column_Name,
-  description: row.Description,
-  dataType: row.Data_Type,
-  exampleValue: row.Example_Value,
-  businessMeaning: row.Business_Meaning,
+  key: row[KEY_FIELD.csv].trim(),
+  ...pickEditable(Object.fromEntries(FIELDS.map((f) => [f.name, row[f.csv]]))),
 })

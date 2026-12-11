@@ -3,12 +3,13 @@ import { fileURLToPath } from 'node:url'
 import express from 'express'
 import { createMongoStore } from './mongoStore.js'
 import { createReplicator } from './replicator.js'
+import { FACET_FIELDS } from './schema.js'
 import { createService, HttpError } from './service.js'
 import { createSqlStore } from './sqlStore.js'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const dataDir = join(root, 'data')
-const csvPath = join(dataDir, 'sales_data_dictionary.csv')
+const csvPath = join(dataDir, 'Sales_transactions_2022_2025.csv')
 const PORT = Number(process.env.PORT ?? 3000)
 
 const sql = createSqlStore(join(dataDir, 'sales.sqlite'))
@@ -18,8 +19,8 @@ const replicator = createReplicator(stores)
 const service = createService(stores, replicator)
 
 if (process.argv.includes('--reset') || ((await sql.count()) === 0 && (await nosql.count()) === 0)) {
-  const { total, placements } = await service.seed(csvPath)
-  console.info(`Seeded ${total} rows: SQL only ${placements.sql.length}, NoSQL only ${placements.nosql.length}, both ${placements.both.length}`)
+  const { total, duplicates, placements } = await service.seed(csvPath)
+  console.info(`Seeded ${total} transactions (${duplicates} duplicate rows skipped): SQL only ${placements.sql}, NoSQL only ${placements.nosql}, both ${placements.both}`)
 }
 replicator.start()
 
@@ -30,7 +31,17 @@ app.use(express.static(join(root, 'public')))
 const route = (fn) => (req, res, next) => fn(req, res).then((body) => res.json(body), next)
 
 app.get('/api/status', route(() => service.status()))
-app.get('/api/records', route((req) => service.search({ scope: req.query.scope, q: req.query.q ?? '', dataType: req.query.dataType ?? '' })))
+app.get('/api/schema', route(async () => service.schema()))
+app.get('/api/facets', route(() => service.facets()))
+app.get('/api/records', route((req) =>
+  service.search({
+    scope: req.query.scope,
+    q: String(req.query.q ?? '').trim(),
+    filters: Object.fromEntries(FACET_FIELDS.map((f) => [f.name, String(req.query[f.name] ?? '')])),
+    page: req.query.page,
+    pageSize: req.query.pageSize,
+  }),
+))
 app.get('/api/records/:key', route((req) => service.getOne(req.params.key)))
 app.post('/api/records', route((req) => service.create(req.body)))
 app.put('/api/records/:key', route((req) => service.update(req.params.key, req.query.node, req.body)))
